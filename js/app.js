@@ -542,11 +542,19 @@ function drawProductList() {
   });
 }
 
+let starterCatalogLoading = false;
+
 function loadStarterCatalog() {
+  if (starterCatalogLoading) return;
+  starterCatalogLoading = true;
+
   const btn = document.getElementById('loadStarterCatalogBtn');
   if (btn) { btn.disabled = true; btn.textContent = 'Loading...'; }
 
+  const existingNames = dbGetAll('products').map((p) => p.name);
+
   KNOWN_PRODUCTS.forEach((kp) => {
+    if (existingNames.includes(kp.name)) return;
     dbAdd('products', {
       name: kp.name,
       category: kp.category,
@@ -564,6 +572,7 @@ function loadStarterCatalog() {
     }
   });
 
+  starterCatalogLoading = false;
   renderProducts();
 }
 
