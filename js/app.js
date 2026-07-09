@@ -337,7 +337,8 @@ function renderSidebar() {
   }
 }
 
-function navigateTo(screenId) {
+function navigateTo(screenId, options) {
+  options = options || {};
   currentScreen = screenId;
   document.getElementById('screenTitle').textContent = SCREEN_TITLES[screenId] || 'HerbaLife-UAE';
   renderBottomNav();
@@ -345,6 +346,13 @@ function navigateTo(screenId) {
   const fab = document.getElementById('fabAdd');
   fab.hidden = true;
   fab.onclick = null;
+
+  const backBtn = document.getElementById('backBtn');
+  if (backBtn) backBtn.hidden = (screenId === 'dashboard');
+
+  if (!options.skipHistory) {
+    history.pushState({ screen: screenId }, '', '#' + screenId);
+  }
 
   if (screenId === 'dashboard') renderDashboard();
   else if (screenId === 'stock') renderStock();
@@ -356,6 +364,29 @@ function navigateTo(screenId) {
   else if (screenId === 'customers') renderCustomers();
   else if (screenId === 'settings') renderSettings();
   else if (screenId === 'backup') renderBackup();
+}
+
+window.addEventListener('popstate', (e) => {
+  if (!currentRole) return; // not logged in yet, nothing to navigate
+  if (e.state && e.state.screen) {
+    navigateTo(e.state.screen, { skipHistory: true });
+  } else {
+    navigateTo('dashboard', { skipHistory: true });
+  }
+});
+
+async function refreshCurrentData() {
+  const btn = document.getElementById('refreshBtn');
+  if (btn) btn.classList.add('spinning');
+  try {
+    await initCache();
+    navigateTo(currentScreen, { skipHistory: true });
+  } catch (err) {
+    console.error('Refresh failed:', err);
+    alert('Could not refresh. Check your connection and try again.');
+  } finally {
+    if (btn) btn.classList.remove('spinning');
+  }
 }
 
 function renderMore() {
@@ -1517,10 +1548,13 @@ function showAppShell(role) {
   appShell.hidden = false;
   roleBadge.textContent = role === 'admin' ? 'Admin' : 'Viewer (read-only)';
   logoutBtn.hidden = role !== 'admin';
-  navigateTo('dashboard');
+  history.replaceState({ screen: 'dashboard' }, '', '#dashboard');
+  navigateTo('dashboard', { skipHistory: true });
 }
 
 logoutBtn.addEventListener('click', () => AUTH.logout());
+document.getElementById('backBtn').addEventListener('click', () => history.back());
+document.getElementById('refreshBtn').addEventListener('click', () => refreshCurrentData());
 
 function wireLoginScreen() {
   document.getElementById('loginTabs').addEventListener('click', (e) => {
