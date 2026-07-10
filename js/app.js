@@ -424,14 +424,7 @@ function renderDashboard() {
   const monthOut = cashTx.filter((t) => t.direction === 'out' && new Date(t.date) >= monthStart).reduce((s, t) => s + (Number(t.amount) || 0), 0);
 
   if (currentRole === 'viewer') {
-    el.innerHTML =
-      '<div class="stat-grid">' +
-      statCard('Cash balance', formatMoney(cashAvailable)) +
-      statCard('Stock value', formatMoney(stockValue)) +
-      statCard('Stock quantity', productsInStock) +
-      statCard("Today's sales", formatMoney(todaySales)) +
-      statCard('This month sales', formatMoney(monthSales)) +
-      '</div>';
+    renderViewerDashboard(el, cashAvailable, products, sales);
     return;
   }
 
@@ -466,6 +459,73 @@ function renderDashboard() {
 
 function statCard(label, value, tone) {
   return '<div class="stat-card" ' + (tone ? 'data-tone="' + tone + '"' : '') + '><span class="stat-label">' + label + '</span><span class="stat-value">' + value + '</span></div>';
+}
+
+let viewerSalesRangeDays = 14;
+
+function renderViewerDashboard(el, cashAvailable, products, sales) {
+  el.innerHTML =
+    '<div class="stat-grid" style="grid-template-columns:1fr;margin-bottom:16px;">' +
+    statCard('Cash balance', formatMoney(cashAvailable)) +
+    '</div>' +
+    '<div class="list-card">' +
+    '<div class="list-title">Stock report</div>' +
+    '<div id="viewerStockList"></div>' +
+    '</div>' +
+    '<div class="list-card">' +
+    '<div class="list-title">Sales report</div>' +
+    '<div class="chip-row" id="viewerSalesRangeChips" style="margin-bottom:10px;"></div>' +
+    '<div id="viewerSalesList"></div>' +
+    '</div>';
+
+  const stockEl = document.getElementById('viewerStockList');
+  const sortedProducts = products.slice().sort((a, b) => a.name.localeCompare(b.name));
+  stockEl.innerHTML = sortedProducts.length === 0 ? '<p class="empty-body" style="margin:0;">No products yet.</p>' :
+    sortedProducts.map((p) => {
+      const tone = p.quantity <= 0 ? 'danger' : (p.quantity <= (p.minStock || 0) ? 'warning' : '');
+      return '<div class="list-row"><span>' + p.name + '</span><span class="' + (tone ? 'record-value ' + tone : '') + '">' + p.quantity + '</span></div>';
+    }).join('');
+
+  const rangeOptions = [14, 30, 90];
+  document.getElementById('viewerSalesRangeChips').innerHTML = rangeOptions.map((d) =>
+    '<button class="chip ' + (d === viewerSalesRangeDays ? 'active' : '') + '" data-days="' + d + '">' + d + ' days</button>'
+  ).join('');
+  document.querySelectorAll('#viewerSalesRangeChips .chip').forEach((chip) => {
+    chip.addEventListener('click', () => {
+      viewerSalesRangeDays = parseInt(chip.dataset.days, 10);
+      renderViewerDashboard(el, cashAvailable, products, sales);
+    });
+  });
+
+  drawViewerSalesList(sales);
+}
+
+function drawViewerSalesList(sales) {
+  const salesEl = document.getElementById('viewerSalesList');
+  const cutoff = new Date();
+  cutoff.setDate(cutoff.getDate() - viewerSalesRangeDays);
+  cutoff.setHours(0, 0, 0, 0);
+
+  const filtered = sales.filter((s) => new Date(s.date) >= cutoff).sort((a, b) => new Date(b.date) - new Date(a.date));
+
+  if (filtered.length === 0) {
+    salesEl.innerHTML = '<p class="empty-body" style="margin:0;">No sales in this period.</p>';
+    return;
+  }
+
+  const rows = [];
+  filtered.forEach((s) => {
+    const customer = s.customerId ? dbGet('customers', s.customerId) : null;
+    const customerName = customer ? customer.name : 'Walk-in';
+    (s.items || []).forEach((item) => {
+      rows.push({ date: s.date, customerName: customerName, productName: item.name, qty: item.quantity, amount: item.price * item.quantity });
+    });
+  });
+
+  salesEl.innerHTML =
+    '<div class="report-table-wrap"><table class="report-table"><thead><tr><th>Date</th><th>Sold to</th><th>Product</th><th>Qty</th><th>Amount</th></tr></thead><tbody>' +
+    rows.map((r) => '<tr><td>' + formatDate(r.date) + '</td><td>' + r.customerName + '</td><td>' + r.productName + '</td><td>' + r.qty + '</td><td>' + formatMoney(r.amount) + '</td></tr>').join('') +
+    '</tbody></table></div>';
 }
 
 function last6MonthBuckets(cashTx) {
