@@ -59,7 +59,28 @@ function dbGetAll(collection) { return CACHE[collection]; }
 function dbGet(collection, id) { return CACHE[collection].find((x) => x.id === id) || null; }
 
 function genId() {
-  return 'id_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 9);
+  if (window.crypto && window.crypto.randomUUID) {
+    return window.crypto.randomUUID();
+  }
+  // Fallback UUID v4 generator for older browsers without crypto.randomUUID
+  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => {
+    const r = (Math.random() * 16) | 0;
+    const v = c === 'x' ? r : (r & 0x3) | 0x8;
+    return v.toString(16);
+  });
+}
+
+function showSyncError(action, collection, error) {
+  console.error('Sync error [' + action + ' ' + collection + ']:', error);
+  let banner = document.getElementById('syncErrorBanner');
+  if (!banner) {
+    banner = document.createElement('div');
+    banner.id = 'syncErrorBanner';
+    banner.style.cssText = 'position:fixed;top:0;left:0;right:0;background:#c0392b;color:#fff;font-size:13px;font-weight:600;padding:10px 16px;text-align:center;z-index:200;cursor:pointer;';
+    banner.addEventListener('click', () => banner.remove());
+    document.body.appendChild(banner);
+  }
+  banner.textContent = 'Could not save your last change to the cloud (' + collection + '). Tap to dismiss, then check your connection and try again.';
 }
 
 function dbAdd(collection, data) {
@@ -67,7 +88,7 @@ function dbAdd(collection, data) {
   CACHE[collection].push(Object.assign({ id: id }, data));
   const table = TABLE_MAP[collection];
   const row = toSnakeRow(collection, Object.assign({ id: id }, data));
-  sb.from(table).insert(row).then(({ error }) => { if (error) console.error('Insert error [' + collection + ']:', error); });
+  sb.from(table).insert(row).then(({ error }) => { if (error) showSyncError('add', collection, error); });
   return id;
 }
 
@@ -76,13 +97,13 @@ function dbUpdate(collection, id, patch) {
   if (idx >= 0) CACHE[collection][idx] = Object.assign({}, CACHE[collection][idx], patch);
   const table = TABLE_MAP[collection];
   const row = toSnakeRow(collection, patch);
-  sb.from(table).update(row).eq('id', id).then(({ error }) => { if (error) console.error('Update error [' + collection + ']:', error); });
+  sb.from(table).update(row).eq('id', id).then(({ error }) => { if (error) showSyncError('update', collection, error); });
 }
 
 function dbDelete(collection, id) {
   CACHE[collection] = CACHE[collection].filter((x) => x.id !== id);
   const table = TABLE_MAP[collection];
-  sb.from(table).delete().eq('id', id).then(({ error }) => { if (error) console.error('Delete error [' + collection + ']:', error); });
+  sb.from(table).delete().eq('id', id).then(({ error }) => { if (error) showSyncError('delete', collection, error); });
 }
 
 // Used by AUTH/category/settings code that previously called dbSave(DB) after
@@ -1607,7 +1628,8 @@ function showAppShell(role) {
   loginScreen.hidden = true;
   appShell.hidden = false;
   roleBadge.textContent = role === 'admin' ? 'Admin' : 'Viewer (read-only)';
-  logoutBtn.hidden = role !== 'admin';
+  logoutBtn.hidden = false;
+  logoutBtn.setAttribute('aria-label', role === 'admin' ? 'Log out' : 'Exit viewer mode');
   history.replaceState({ screen: 'dashboard' }, '', '#dashboard');
   navigateTo('dashboard', { skipHistory: true });
 }
