@@ -143,15 +143,21 @@ async function initCache() {
   setupRealtime();
 }
 
+let activeChannels = [];
+
 function setupRealtime() {
+  activeChannels.forEach((ch) => sb.removeChannel(ch));
+  activeChannels = [];
+
   Object.keys(TABLE_MAP).forEach((collection) => {
     const table = TABLE_MAP[collection];
-    sb.channel(table + '_live')
+    const channel = sb.channel(table + '_live')
       .on('postgres_changes', { event: '*', schema: 'public', table: table }, (payload) => handleRealtimeChange(collection, payload))
       .subscribe();
+    activeChannels.push(channel);
   });
 
-  sb.channel('app_config_live')
+  const configChannel = sb.channel('app_config_live')
     .on('postgres_changes', { event: '*', schema: 'public', table: 'app_config' }, (payload) => {
       if (payload.new) {
         Object.assign(CACHE.config, {
@@ -163,6 +169,7 @@ function setupRealtime() {
       }
     })
     .subscribe();
+  activeChannels.push(configChannel);
 }
 
 function handleRealtimeChange(collection, payload) {
@@ -396,12 +403,27 @@ window.addEventListener('popstate', (e) => {
   }
 });
 
+function showToast(message) {
+  let toast = document.getElementById('appToast');
+  if (!toast) {
+    toast = document.createElement('div');
+    toast.id = 'appToast';
+    toast.style.cssText = 'position:fixed;bottom:90px;left:50%;transform:translateX(-50%);background:var(--black-900);color:#fff;font-size:13px;font-weight:600;padding:10px 18px;border-radius:100px;z-index:200;box-shadow:0 4px 14px rgba(0,0,0,0.25);';
+    document.body.appendChild(toast);
+  }
+  toast.textContent = message;
+  toast.style.opacity = '1';
+  clearTimeout(toast._hideTimer);
+  toast._hideTimer = setTimeout(() => { toast.style.opacity = '0'; }, 1500);
+}
+
 async function refreshCurrentData() {
   const btn = document.getElementById('refreshBtn');
   if (btn) btn.classList.add('spinning');
   try {
     await initCache();
     navigateTo(currentScreen, { skipHistory: true });
+    showToast('Refreshed');
   } catch (err) {
     console.error('Refresh failed:', err);
     alert('Could not refresh. Check your connection and try again.');
@@ -1459,6 +1481,95 @@ function drawReportBody() {
   }
 }
 /* ===================== SETTINGS ===================== */
+const DATA_COLLECTIONS = [
+  { id: 'products', label: 'Products' },
+  { id: 'customers', label: 'Customers' },
+  { id: 'sales', label: 'Sales' },
+  { id: 'stockMovements', label: 'Stock movements' },
+  { id: 'cashTransactions', label: 'Cash transactions' },
+  { id: 'imageLibrary', label: 'Saved product photos' }
+];
+
+function drawDataDeleteList() {
+  const wrap = document.getElementById('dataDeleteList');
+  if (!wrap) return;
+  wrap.innerHTML = DATA_COLLECTIONS.map((c) => {
+    const count = dbGetAll(c.id).length;
+    return '<button class="settings-row-btn" data-collection="' + c.id + '"><span>' + c.label + ' (' + count + ')</span>' +
+      svgIcon('M3 6h18M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2m3 0-1 14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2L4 6h16Z', 16) + '</button>';
+  }).join('');
+  wrap.querySelectorAll('[data-collection]').forEach((btn) => {
+    btn.addEventListener('click', () => openDeleteCollectionDialog(btn.dataset.collection));
+  });
+}
+
+function describeRecord(collectionId, r) {
+  if (collectionId === 'products') return r.name + (r.category ? ' &middot; ' + r.category : '');
+  if (collectionId === 'customers') return r.name + (r.phone ? ' &middot; ' + r.phone : '');
+  if (collectionId === 'sales') {
+    const c = r.customerId ? dbGet('customers', r.customerId) : null;
+    return formatDate(r.date) + ' &middot; ' + (c ? c.name : 'Walk-in') + ' &middot; ' + formatMoney(r.total);
+  }
+  if (collectionId === 'stockMovements') return formatDate(r.date) + ' &middot; ' + r.type + ': ' + r.productName + ' (' + (r.quantity > 0 ? '+' : '') + r.quantity + ')';
+  if (collectionId === 'cashTransactions') return formatDate(r.date) + ' &middot; ' + (r.direction === 'in' ? 'Cash in' : 'Cash out') + ' &middot; ' + (r.category || '') + ' &middot; ' + formatMoney(r.amount);
+  if (collectionId === 'imageLibrary') return 'Photo added ' + formatDate(r.addedAt);
+  return r.id;
+}
+
+function openDeleteCollectionDialog(collectionId) {
+  const label = DATA_COLLECTIONS.find((c) => c.id === collectionId).label;
+  const records = dbGetAll(collectionId).slice().sort((a, b) => new Date(b.date || b.addedAt || 0) - new Date(a.date || a.addedAt || 0));
+
+  const overlay = document.createElement('div');
+  overlay.className = 'modal-overlay';
+  overlay.innerHTML =
+    '<div class="modal-sheet"><div class="modal-header"><h2 class="modal-title">Delete ' + label.toLowerCase() + '</h2>' +
+    '<button class="icon-btn" id="closeDeleteDialog">' + svgIcon('M18 6 6 18M6 6l12 12') + '</button></div>' +
+    '<div class="modal-body">' +
+    (records.length === 0 ? '<p class="empty-body">Nothing here to delete.</p>' : (
+      '<label class="checkbox-row"><input type="checkbox" id="selectAllRecords" /><span>Select all (' + records.length + ')</span></label>' +
+      '<div id="recordCheckList" style="max-height:340px;overflow-y:auto;">' +
+      records.map((r) => '<label class="checkbox-row" style="align-items:flex-start;"><input type="checkbox" class="record-check" data-id="' + r.id + '" style="margin-top:3px;" /><span style="font-size:13px;">' + describeRecord(collectionId, r) + '</span></label>').join('') +
+      '</div>' +
+      '<label class="field-label" style="margin-top:14px;">Type DELETE to confirm</label>' +
+      '<input type="text" id="deleteConfirmInput" class="text-input" placeholder="DELETE" />'
+    )) +
+    '</div>' +
+    (records.length === 0 ? '<div class="modal-footer"><span></span><span></span></div>' :
+      '<div class="modal-footer"><span id="selectedCountLabel">0 selected</span><button class="btn-primary" id="confirmDeleteBtn" style="background:var(--red-600);" disabled>Delete selected</button></div>');
+  document.body.appendChild(overlay);
+
+  document.getElementById('closeDeleteDialog').addEventListener('click', () => overlay.remove());
+  overlay.addEventListener('click', (e) => { if (e.target === overlay) overlay.remove(); });
+
+  if (records.length === 0) return;
+
+  const checkboxes = () => Array.from(overlay.querySelectorAll('.record-check'));
+  const confirmBtn = document.getElementById('confirmDeleteBtn');
+  const confirmInput = document.getElementById('deleteConfirmInput');
+  const countLabel = document.getElementById('selectedCountLabel');
+
+  function updateState() {
+    const selected = checkboxes().filter((cb) => cb.checked);
+    countLabel.textContent = selected.length + ' selected';
+    confirmBtn.disabled = !(selected.length > 0 && confirmInput.value.trim().toUpperCase() === 'DELETE');
+  }
+
+  document.getElementById('selectAllRecords').addEventListener('change', (e) => {
+    checkboxes().forEach((cb) => { cb.checked = e.target.checked; });
+    updateState();
+  });
+  checkboxes().forEach((cb) => cb.addEventListener('change', updateState));
+  confirmInput.addEventListener('input', updateState);
+
+  confirmBtn.addEventListener('click', () => {
+    const selectedIds = checkboxes().filter((cb) => cb.checked).map((cb) => cb.dataset.id);
+    selectedIds.forEach((id) => dbDelete(collectionId, id));
+    overlay.remove();
+    renderSettings();
+  });
+}
+
 function renderSettings() {
   const el = document.getElementById('mainContent');
   const biz = DB.config.business;
@@ -1477,10 +1588,15 @@ function renderSettings() {
     '<div id="categoryManageList"></div>' +
     '<div class="add-row"><input type="text" id="newCategoryInput" class="text-input" placeholder="New category name" style="margin-bottom:0;" /><button id="addCategoryBtn" class="btn-primary" style="padding:12px 18px;">Add</button></div></div>' +
 
+    '<div class="settings-section"><h3 class="settings-heading">Data management</h3>' +
+    '<p class="offline-note">Delete all records of a specific type. This cannot be undone &mdash; export a backup first if you are not sure.</p>' +
+    '<div id="dataDeleteList"></div></div>' +
+
     '<div class="settings-section"><h3 class="settings-heading">Account</h3>' +
     '<button class="settings-row-btn" id="changePinBtn"><span>Change admin PIN</span>' + svgIcon('M12 15a2 2 0 1 0 0-4 2 2 0 0 0 0 4ZM19 15V9a7 7 0 0 0-14 0v6', 16) + '</button></div>';
 
   drawCategoryList();
+  drawDataDeleteList();
 
   document.getElementById('logoUploadBox').addEventListener('click', () => document.getElementById('logoFileInput').click());
   document.getElementById('logoFileInput').addEventListener('change', async (e) => {
